@@ -1,1 +1,6 @@
 docs/sdd
+.DS_Store
+.build/
+dist/
+*.xcuserstate
+DerivedData/
