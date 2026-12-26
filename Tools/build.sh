@@ -16,6 +16,7 @@ fi
 app="$scratch/MicHarbor.app"
 driver="$app/Contents/Resources/MicHarbor.driver"
 mkdir -p "$app/Contents/MacOS" "$driver/Contents/MacOS"
+cp Resources/Icons/MicHarbor.icns Resources/Icons/Tide{Idle,Active,Muted}{,@2x}.png "$app/Contents/Resources/"
 cp Resources/App.plist "$app/Contents/Info.plist"
 cp Resources/Driver.plist "$driver/Contents/Info.plist"
 if [[ -n "$team" ]]; then
@@ -38,11 +39,11 @@ for bundle in "$driver" "$app"; do
     fi
 done
 mkdir -p dist
-out="dist/MicHarbor-build2-$(basename "$scratch" | cut -d. -f2)"
+out="dist/MicHarbor-build3-$(basename "$scratch" | cut -d. -f2)"
 mkdir "$out"
 # File providers can attach FinderInfo to a bare bundle after it is signed.
 # Ship the archive from the private build directory and check a fresh extraction.
-archive="$out/MicHarbor-0.1.0-2.zip"
+archive="$out/MicHarbor-0.1.0-3.zip"
 ditto -c -k --norsrc --noextattr --keepParent "$app" "$archive"
 ditto -x -k "$archive" "$scratch/verify"
 checked="$scratch/verify/MicHarbor.app"

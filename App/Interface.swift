@@ -23,15 +23,41 @@ final class StatusController: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
     private var observation: AnyCancellable?
 
+    private enum MenuIcon: String {
+        case idle = "TideIdle", active = "TideActive", muted = "TideMuted"
+
+        private var fallbackSymbol: String {
+            switch self {
+            case .idle: return "mic"
+            case .active: return "mic.fill"
+            case .muted: return "mic.slash.fill"
+            }
+        }
+
+        @MainActor func load() -> NSImage? {
+            // Resolves Name.png + Name@2x.png from Contents/Resources.
+            guard let image = NSImage(named: rawValue) else {
+                return NSImage(systemSymbolName: fallbackSymbol, accessibilityDescription: "MicHarbor")
+            }
+            image.size = NSSize(width: 18, height: 18)
+            image.isTemplate = true
+            image.accessibilityDescription = "MicHarbor"
+            return image
+        }
+    }
+    private var shownIcon: MenuIcon?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         item.button?.target = self
         item.button?.action = #selector(show)
         observation = model.$library.combineLatest(model.$meter).sink { [weak self] library, meter in
-            let symbol = library.muted ? "mic.slash.fill" : (meter.active == nil ? "mic" : "mic.fill")
-            let button = self?.item.button
-            if button?.toolTip != meter.message {
-                button?.toolTip = meter.message
-                button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "MicHarbor")
+            guard let self, let button = self.item.button else { return }
+            if button.toolTip != meter.message { button.toolTip = meter.message }
+
+            let icon: MenuIcon = library.muted ? .muted : (meter.active == nil ? .idle : .active)
+            if self.shownIcon != icon {
+                self.shownIcon = icon
+                button.image = icon.load()
             }
         }
         if model.library.devices.isEmpty || model.problem != nil { show() }
@@ -80,6 +106,7 @@ struct Level: View {
 }
 
 struct Dashboard: View {
+    private let appIcon: NSImage = NSApp.applicationIconImage
     @ObservedObject var model: Model
     @State private var presetName = ""
     @State private var saving = false
@@ -91,7 +118,8 @@ struct Dashboard: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Image(systemName: "waveform.circle.fill").font(.system(size: 34)).foregroundStyle(.teal)
+                Image(nsImage: appIcon).resizable().interpolation(.high)
+                    .frame(width: 40, height: 40).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("MicHarbor").font(.title2.bold())
                     Text(model.meter.message).font(.callout).foregroundStyle(.secondary).lineLimit(2)
@@ -128,7 +156,7 @@ struct Dashboard: View {
                     Button("시스템 설정에서 승인") { SMAppService.openSystemSettingsLoginItems() }
                 }
                 Spacer()
-                Text("0.1.0 (2)").foregroundStyle(.secondary)
+                Text("0.1.0 (3)").foregroundStyle(.secondary)
                 Button("종료") { model.quit() }
             }.controlSize(.small).padding(14)
         }

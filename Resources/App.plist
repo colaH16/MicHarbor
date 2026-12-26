@@ -4,11 +4,12 @@
 <dict>
     <key>CFBundleIdentifier</key><string>app.cola16.MicHarbor</string>
     <key>CFBundleName</key><string>MicHarbor</string>
+    <key>CFBundleIconFile</key><string>MicHarbor.icns</string>
     <key>CFBundleExecutable</key><string>MicHarbor</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>MHTeam</key><string>LOCAL</string>
     <key>LSUIElement</key><true/>

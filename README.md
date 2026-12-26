@@ -2,7 +2,7 @@
 
 MicHarbor is a macOS menu bar app and an input-only Core Audio HAL plug-in. It routes one registered physical input through Audio Unit effects to a stable virtual microphone. No separate virtual cable is required.
 
-**Development release 0.1.0 (2)** for Apple silicon on macOS 14 or newer. Build 2 fixes driver identification and works with the build 1 driver. Live routing and long-running sessions with conferencing and recording clients still need testing.
+**Development release 0.1.0 (3)** for Apple silicon on macOS 14 or newer. Build 3 adds the wave microphone icon and fixes a crash when resizing the multiband compressor editor. Keep the build 1 driver. Live routing and long-running sessions with conferencing and recording clients still need testing.
 
 ## Installation
 
@@ -43,3 +43,9 @@ With a signed release and its HAL driver already installed, run `./Tools/test-in
 - A preset saves the entire effect list. Importing a preset from a different microphone creates a separate copy. Saving or deleting the copy leaves its source unchanged.
 - Apple built-in effects are the supported configuration. Only load external effects you trust. They can process microphone audio and may have their own data handling policies.
 - MicHarbor stores configuration and effect state in `~/Library/Application Support/MicHarbor/Library.plist`. It does not save microphone recordings or upload audio. Muting, loss of a valid input, or effect failure silences the app's signal. A failed preset change preserves the prior working chain.
+
+## Editor and icon development
+
+Run `./Tools/test-editor.sh` in a logged-in macOS desktop session to exercise the Apple multiband compressor editor. The test opens and hides a separate editor window and does not start microphone input.
+
+The build uses the bundled ICNS and PNGs. To regenerate them after changing the SVGs, run `./Tools/render-icons.sh` with `rsvg-convert` and macOS `iconutil` available.
