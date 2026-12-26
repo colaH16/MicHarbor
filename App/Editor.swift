@@ -15,6 +15,8 @@ final class EffectEditor: NSObject, NSWindowDelegate {
     private var owner: AnyObject?
     private var changed: (() -> Void)?
     private var keepAlive: EffectEditor? // Survive until the window closes, even if the caller drops us.
+    private weak var pendingWindow: NSWindow?
+    private var isFitting = false
 
     func open(unit: AudioUnit, name: String, owner: AnyObject, nativeUI: Bool, changed: @escaping () -> Void) {
         close()
@@ -68,6 +70,7 @@ final class EffectEditor: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let window, notification.object as? NSWindow === window else { return }
         NotificationCenter.default.removeObserver(self)
+        pendingWindow = nil
         window.delegate = nil
         editorView?.removeFromSuperview()
         window.contentView = NSView()
@@ -79,14 +82,46 @@ final class EffectEditor: NSObject, NSWindowDelegate {
         DispatchQueue.main.async { withExtendedLifetime(retained) {} }
     }
 
-    /// Follows plug-ins that resize their own view, keeping the title bar in place.
+    /// Settles a user resize once; changes during the drag are ignored.
+    func windowDidEndLiveResize(_ notification: Notification) { scheduleFit() }
+
+    /// Follows plug-ins that resize their own view. This can fire inside AppKit's layout pass, so never
+    /// resize the window synchronously here. Bursts coalesce into one deferred fit.
     @objc private func editorResized() {
-        guard let window, let view = editorView, let current = window.contentView?.frame.size else { return }
+        guard window?.inLiveResize == false else { return }
+        scheduleFit()
+    }
+
+    private func scheduleFit() {
+        guard !isFitting, let window, pendingWindow !== window else { return }
+        pendingWindow = window
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.pendingWindow === window else { return }
+            self.pendingWindow = nil
+            guard self.window === window else { return }
+            self.fitWindowToEditor()
+        }
+    }
+
+    /// Matches the window to the editor, keeping the title bar in place.
+    private func fitWindowToEditor() {
+        guard let window, !window.inLiveResize, !window.styleMask.contains(.fullScreen),
+              let view = editorView, let container = window.contentView, view.superview === container else { return }
+        let current = container.frame.size
         let size = view.frame.size
         guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1,
               abs(size.width - current.width) > 0.5 || abs(size.height - current.height) > 0.5 else { return }
         var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
         frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+        // Otherwise autoresizing would apply the size change to the editor a second time.
+        isFitting = true
+        let autoresizes = container.autoresizesSubviews
+        container.autoresizesSubviews = false
+        defer {
+            container.autoresizesSubviews = autoresizes
+            isFitting = false
+        }
+        view.setFrameOrigin(.zero)
         window.setFrame(frame, display: true)
     }
 
