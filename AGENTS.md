@@ -215,13 +215,13 @@
 `docs/sdd/`의 constitution, working-agreement, spec, plan, verification, decisions를 순서대로 확인한다.
 
 ### 현재 상태
-명세 검토 단계다. 동작과 강도를 확정한 뒤 구현한다.
+v0.1 동작과 강도 확정 후 시험판을 검증하고 있다.
 
 ### 에이전트에게 맡긴 범위
 프로젝트에 별도로 위임한 구현·배포 권한은 없다.
 
 ### 빌드·배포 요약
-빌드와 배포 절차는 미정이다. 공개 저장소에는 비공개 문서나 개인 설정을 넣지 않는다.
+빌드와 합성 시험은 README.md를 따른다. 시험판은 GitHub prerelease와 Homebrew micharbor@dev로 배포한다. 공개 저장소에는 비공개 문서나 개인 설정을 넣지 않는다.
 
 ### 이 프로젝트에서 달라진 작업 약속
 없음.

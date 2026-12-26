@@ -1,5 +1,5 @@
 // Tests/DriverTest.cpp: synthetic in-process test of the MicHarbor HAL plug-in (AC-003, AC-007, AC-015).
-// clang++ -std=c++17 Tests/DriverTest.cpp Driver/HAL.cpp -framework CoreAudio -framework CoreFoundation -o DriverTest
+// clang++ -std=c++17 Tests/DriverTest.cpp Driver/HAL.cpp -framework CoreAudio -framework CoreFoundation -framework Security -o DriverTest
 // Not covered: a successful 'mhin' handoff, which needs a genuinely signed sender process.
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -72,6 +72,11 @@ static void readSilence(UInt32 client) {
 }
 
 int main() {
+    // The signing requirement must parse; otherwise trusted() rejects every sender.
+    SecRequirementRef rule = nullptr;
+    CHECK(mh::requirement(&rule) == errSecSuccess && rule);
+    CFRelease(rule);
+
     // Factory and COM interface
     CHECK(MicHarborFactory(nullptr, kAudioServerPlugInDriverInterfaceUUID) == nullptr);
     drv = static_cast<AudioServerPlugInDriverRef>(MicHarborFactory(nullptr, kAudioServerPlugInTypeUUID));

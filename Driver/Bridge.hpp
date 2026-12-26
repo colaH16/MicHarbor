@@ -27,6 +27,10 @@ inline void clear() {
     revision.fetch_add(1, std::memory_order_release);
 }
 
+inline OSStatus requirement(SecRequirementRef *rule) {
+    return SecRequirementCreateWithString(CFSTR("anchor apple generic and identifier \"app.cola16.MicHarbor\" and certificate leaf[subject.OU] = \"" MH_TEAM "\" and ! (entitlement[\"com.apple.security.get-task-allow\"] exists)"),kSecCSDefaultFlags,rule);
+}
+
 inline bool trusted(pid_t pid) {
     if (pid<=0 || !*MH_TEAM) return false;
     auto number=CFNumberCreate(nullptr,kCFNumberIntType,&pid);
@@ -36,7 +40,7 @@ inline bool trusted(pid_t pid) {
     SecCodeRef code=nullptr;
     SecRequirementRef rule=nullptr;
     bool ok=guest && SecCodeCopyGuestWithAttributes(nullptr,guest,kSecCSDefaultFlags,&code)==errSecSuccess &&
-        SecRequirementCreateWithString(CFSTR("anchor apple generic and identifier \"app.cola16.MicHarbor\" and certificate leaf[subject.OU] = \"" MH_TEAM "\" and not entitlement[com.apple.security.get-task-allow] exists"),kSecCSDefaultFlags,&rule)==errSecSuccess &&
+        requirement(&rule)==errSecSuccess &&
         SecCodeCheckValidity(code,kSecCSDefaultFlags,rule)==errSecSuccess;
     if(rule) CFRelease(rule);
     if(code) CFRelease(code);

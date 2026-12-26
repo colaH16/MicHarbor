@@ -2,7 +2,21 @@
 
 MicHarbor is a macOS menu bar app and an input-only Core Audio HAL plug-in. It routes one registered physical input through Audio Unit effects to a stable virtual microphone. No separate virtual cable is required.
 
-**Local prototype, build 1.** The app and driver build together. Hardware testing, signed installation and interoperability with conferencing and recording clients are pending. Do not install the ad hoc driver into the system HAL directory. It deliberately rejects audio senders.
+**Development release 0.1.0 (1)** for Apple silicon on macOS 14 or newer. Live routing and long-running sessions with conferencing and recording clients still need testing.
+
+## Installation
+
+```sh
+brew install --cask colah16/tap/micharbor@dev
+```
+
+The signed and notarized app requires `/Applications` or a subdirectory. Use `--appdir=/Applications/Audio` for a custom location. The cask rejects other locations and symbolic links so the system audio service can access the app for sender verification. Quit MicHarbor before upgrading. The cask leaves the system driver untouched.
+
+1. Use the official release. In Finder, choose Show Package Contents on MicHarbor.app and open `Contents/Resources`.
+2. Copy only `MicHarbor.driver` to `/Library/Audio/Plug-Ins/HAL/` with administrator approval. Stop if a copy is already present. Never install a local ad hoc build. It refuses audio senders.
+3. Open the app. If the input is missing, save your work and restart the Mac. Register a microphone when ready, then select MicHarbor in your audio clients.
+
+To uninstall, switch clients to another input, disable login launch if enabled, quit the app and run `brew uninstall --cask colah16/tap/micharbor@dev`. Remove only `/Library/Audio/Plug-Ins/HAL/MicHarbor.driver` with administrator approval, then restart the Mac and check your remaining inputs.
 
 ## Development
 
@@ -27,7 +41,3 @@ The first test command exercises the in-process driver interface, bounded queue 
 - A preset saves the entire effect list. Importing a preset from a different microphone creates a separate copy. Saving or deleting the copy leaves its source unchanged.
 - Apple built-in effects are the supported configuration. Only load external effects you trust. They can process microphone audio and may have their own data handling policies.
 - MicHarbor stores configuration and effect state in `~/Library/Application Support/MicHarbor/Library.plist`. It does not save microphone recordings or upload audio. Muting, loss of a valid input, or effect failure silences the app's signal. A failed preset change preserves the prior working chain.
-
-## Before a hardware trial
-
-Verify the signed bundle, then validate device discovery, sender identity, stream start and stop, removal and rollback on an approved test Mac. A matching signed driver must be installed as `/Library/Audio/Plug-Ins/HAL/MicHarbor.driver`. Never replace unrelated audio plug-ins. A complete rollback must remove only that verified component and the matching app, and confirm other devices remain available. Do not redistribute this prototype as a tested driver.
