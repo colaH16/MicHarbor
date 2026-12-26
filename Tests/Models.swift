@@ -49,6 +49,17 @@ enum Tests {
         recovery.failure(now: 0, transient: false)
         precondition(recovery.exhausted && recovery.attempts == 0)
 
+        gate = SessionGate()
+        precondition(!gate.demand(external: false, preview: true, muted: false))
+        gate.foreground = true
+        for external in [false, true] {
+            for preview in [false, true] {
+                precondition(gate.demand(external: external, preview: preview, muted: false) == (external || preview))
+                precondition(!gate.demand(external: external, preview: preview, muted: true))
+            }
+        }
+        gate.awake = false
+        precondition(!gate.demand(external: true, preview: true, muted: false))
         // AC-007, AC-017, AC-019, AC-026, AC-027
         var a = Microphone(id: "one", name: "Microphone")
         precondition(a.effects.map(\.subtype) == [0x766f6973,0x6d636d70,0x6c6d7472])
@@ -83,15 +94,70 @@ enum Tests {
 
     static func audio() throws {
         // AC-005, AC-009, AC-017, AC-019, AC-023, AC-024. Synthetic input only.
+        // A signal heard in preview must not leak through an open delay effect
+        // when an external receiver starts. Confirm the test has a real tail.
+        let delay = Effect(subtype: kAudioUnitSubType_Delay, manufacturer: kAudioUnitManufacturer_Apple, name: "Delay")
+        let delayed = try EffectChain([delay])
+        let unit = delayed.unit(for: delay.id)!
+        precondition(AudioUnitSetParameter(unit, kDelayParam_WetDryMix, kAudioUnitScope_Global, 0, 100, 0) == noErr)
+        precondition(AudioUnitSetParameter(unit, kDelayParam_DelayTime, kAudioUnitScope_Global, 0, 0.05, 0) == noErr)
+        let quiet = [Float](repeating: 0, count: 480)
+        var block = quiet
+        func tail(reset: Bool) throws -> Float {
+            try delayed.resetHistory()
+            for _ in 0..<40 { try delayed.render(quiet, &block, frames: 480) }
+            try delayed.render([Float](repeating: 0.2, count: 480), &block, frames: 480)
+            if reset { try delayed.resetHistory() }
+            var peak: Float = 0
+            for _ in 0..<50 {
+                try delayed.render(quiet, &block, frames: 480)
+                peak = max(peak, block.map { abs($0) }.max()!)
+            }
+            return peak
+        }
+        let control = try tail(reset: false)
+        let cleared = try tail(reset: true)
+        precondition(control > 0.01 && cleared < 0.00001)
+        print("PASS delay tail cleared before editor graph reuse")
         let effects = Effect.defaults
         let chain = try EffectChain(effects)
         try chain.preflight()
+        try chain.resetHistory()
         let id = effects[1].id
         guard let compressor = chain.unit(for: id) else { fatalError("Missing compressor") }
         let parameter = AudioUnitParameterID(kMultibandCompressorParam_Postgain)
         precondition(AudioUnitSetParameter(compressor, parameter, kAudioUnitScope_Global, 0, 3, 0) == noErr)
         let state = try chain.snapshot()
         precondition(state.allSatisfy { $0.state != nil })
+        var mic = Microphone(id: "test", name: "Synthetic", effects: state)
+        mic.overwrite()
+        precondition(mic.presets.isEmpty && !mic.dirty)
+        mic.saveAs("Live")
+        let selected = mic.selected
+        func adjust(_ value: Float) throws {
+            precondition(AudioUnitSetParameter(compressor, parameter, kAudioUnitScope_Global, 0, value, 0) == noErr)
+            mic.effects[1].state = try chain.editorState(id)
+        }
+        try adjust(6)
+        precondition(mic.dirty)
+        try adjust(3)
+        precondition(!mic.dirty)
+        try adjust(7)
+        mic.effects = try chain.snapshot()
+        mic.overwrite()
+        precondition(!mic.dirty && mic.selected == selected && mic.presets.count == 1)
+        try adjust(9)
+        precondition(mic.dirty)
+        mic.saveAs("Live")
+        precondition(mic.presets.count == 2 && mic.current?.name == "Live (2)")
+        let saved = try EffectChain(mic.presets[0].effects)
+        var stored: Float = 0
+        precondition(AudioUnitGetParameter(saved.unit(for: id)!, parameter, kAudioUnitScope_Global, 0, &stored) == noErr)
+        precondition(abs(stored-7) < 0.01)
+        try saved.preflight()
+        let reloaded = try saved.snapshot()
+        precondition(reloaded == mic.presets[0].effects, "AU state drift")
+        print("PASS edit, revert, overwrite and save as while AU remains open")
         let restored = try EffectChain(state)
         var gain: Float = 0
         precondition(AudioUnitGetParameter(restored.unit(for: id)!, parameter, kAudioUnitScope_Global, 0, &gain) == noErr)

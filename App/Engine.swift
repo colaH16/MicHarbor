@@ -4,6 +4,7 @@ import AppKit
 
 struct Meter: Equatable {
     var message = "장치 확인 중"
+    var sending = false
     var active: String?
     var before: Float = 0
     var after: Float = 0
@@ -54,6 +55,8 @@ final class Engine {
     private var backoff = Backoff()
     private var chainReadyAt = 0.0
     private var chain: EffectChain?
+    private var editorGraph: (String, EffectChain)?
+    private var preview: PreviewFeed?
     private var revision: UInt64 = 0
     private var building = false
     private var recovery = Recovery()
@@ -115,6 +118,25 @@ final class Engine {
         check.resume()
     }
 
+    func listen(_ feed: PreviewFeed?) {
+        work.async { [self] in
+            preview = feed
+            manage()
+            publish()
+        }
+    }
+
+    func useEditor(_ graph: (String, EffectChain)?) {
+        work.async { self.editorGraph = graph }
+    }
+
+    func inspect(_ graph: EffectChain, id: UUID, completion: @escaping (Data?) -> Void) {
+        work.async {
+            let state = try? graph.editorState(id)
+            DispatchQueue.main.async { completion(state) }
+        }
+    }
+
     func snapshot(_ graph: EffectChain, completion: @escaping (Result<[Effect], Error>) -> Void) {
         work.async {
             let result = Result { try graph.snapshot() }
@@ -152,9 +174,14 @@ final class Engine {
             let old = library.devices.first { $0.id == id }
             library = state
             let new = library.devices.first { $0.id == id }
-            if old?.effects != new?.effects || (id != nil && replacement?.0 == id) {
+            // Persisting the live graph must not restart it or drain the sender.
+            let replacing = id != nil && replacement?.0 == id
+            let alreadyLive = replacing && chain != nil && replacement?.1 === chain
+            if !alreadyLive && (old?.effects != new?.effects || replacing) {
                 invalidate()
                 if let replacement, replacement.0 == tap?.device.id, new != nil {
+                    do { try replacement.1.resetHistory() }
+                    catch { fail(error, temporary: false); publish(); return }
                     chain = replacement.1
                     chainReadyAt = ProcessInfo.processInfo.systemUptime
                 }
@@ -169,6 +196,7 @@ final class Engine {
     }
 
     private func invalidate() {
+        preview?.flush()
         revision &+= 1
         building = false
         chain = nil
@@ -195,6 +223,7 @@ final class Engine {
     }
 
     private func fail(_ error: Error, temporary: Bool) {
+        preview?.flush()
         chain = nil
         lastFrame = 0
         if authenticated { try? link?.send(key: key) }
@@ -213,7 +242,8 @@ final class Engine {
     private func manage() {
         let now = ProcessInfo.processInfo.systemUptime
         guard session.permitsCapture, !library.muted else { return idle(session.permitsCapture ? "음소거" : "세션 대기 중") }
-        guard let link, link.running else { return idle(connection) }
+        guard let link, session.demand(external: link.running, preview: preview?.active == true,
+                                       muted: library.muted) else { return idle(connection) }
         guard now-probeAt < 1 else { return idle("가상 장치 응답 대기 중") }
         guard !library.devices.isEmpty else { return idle("마이크를 등록해 주세요") }
         guard permission == .authorized else { return idle("마이크 권한 필요") }
@@ -242,8 +272,10 @@ final class Engine {
                 if recovery.exhausted || now < recovery.next { return }
                 do { try link.verify() } catch { fail(error, temporary: false); return }
                 do {
-                    try link.send(key: key)
-                    authenticated = true
+                    if link.running {
+                        try link.send(key: key)
+                        authenticated = true
+                    }
                 } catch { fail(error, temporary: true); return }
             }
             do {
@@ -255,6 +287,13 @@ final class Engine {
             }
         }
         if chain == nil && !building && now >= recovery.next {
+            if let editorGraph, editorGraph.0 == uid, recovery.attempts == 0 {
+                do { try editorGraph.1.resetHistory() }
+                catch { fail(error, temporary: false); return }
+                chain = editorGraph.1
+                chainReadyAt = now
+                return
+            }
             building = true
             let generation = revision
             meter.message = "효과 준비 중"
@@ -283,6 +322,7 @@ final class Engine {
 
     private func tick() {
         guard let tap, let link else { return }
+        if !link.running && preview?.active != true { idle(connection); publish(); return }
         let now = ProcessInfo.processInfo.systemUptime
         if now-probeAt > 1 { idle("가상 장치 응답 대기 중"); publish(); return }
         guard let chain else {
@@ -304,15 +344,17 @@ final class Engine {
                 try chain.render(input, &output, frames: output.count)
                 guard output.allSatisfy(\.isFinite) else { throw LinkError("효과 출력 오류") }
                 guard ProcessInfo.processInfo.systemUptime-now < 0.08 else { throw LinkError("효과 처리 시간 초과") }
-                try link.send(key: key, samples: output)
+                if link.running { try link.send(key: key, samples: output) }
+                preview?.push(output)
                 if lastGood == 0 { lastGood = now }
                 if now-lastGood > 1 {
                     recovery = Recovery()
                     failure = nil
                     backoff.clear(tap.device.id)
                 }
+                meter.sending = link.running
                 meter.active = tap.device.id
-                meter.message = "전송 중 · " + tap.device.name
+                meter.message = (link.running ? "전송 중 · " : "미리듣기 중 · ") + tap.device.name
                 meter.before = max(meter.before*0.85, input.reduce(Float.zero) { max($0, abs($1)) })
                 meter.after = max(meter.after*0.85, output.reduce(Float.zero) { max($0, abs($1)) })
                 meter.dropped = mhDropped(tap.queue)

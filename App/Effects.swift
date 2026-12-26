@@ -311,6 +311,10 @@ private final class Node {
         try check(status, "restoring state")
     }
 
+    func resetHistory() throws {
+        try check(AudioUnitReset(unit, kAudioUnitScope_Global, 0), "clearing audio history")
+    }
+
     func state() throws -> Data {
         var reference: Unmanaged<AnyObject>?
         var size = UInt32(MemoryLayout<Unmanaged<AnyObject>?>.size)
@@ -421,6 +425,20 @@ final class EffectChain {
         memcpy(signal, input, bytes)
         for node in active { try node.render(signal, frames: frames, time: sampleTime) }
         memcpy(output, signal, bytes)
+    }
+
+    // A live editor can outlast the capture session. Clear delay lines before
+    // attaching its graph to a different input, receiver or capture session.
+    func resetHistory() throws {
+        for node in active { try node.resetHistory() }
+        sampleTime = 0
+        signal.update(repeating: 0, count: maxFrames)
+    }
+
+    // Compare just the open AU. ClassInfo also covers changes made in native views
+    // that don't send parameter-change notifications to the host.
+    func editorState(_ id: UUID) throws -> Data? {
+        try entries.first(where: { $0.effect.id == id })?.node?.state()
     }
 
     /// Current effects in order, with original IDs and live parameter state, including disabled ones.

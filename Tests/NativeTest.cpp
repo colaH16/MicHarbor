@@ -25,7 +25,34 @@ static void run(int hz, int quantum) {
     assert(mhDropped(q)==0);
     mhDestroy(q);
 }
+static void preview(double rate, int count) {
+    auto q=mhCreate();
+    std::vector<float> sent(480,0.5f), heard(count,1.f);
+    auto expect=[&](float sample) {
+        mhMonitorRead(q,heard.data(),count,rate);
+        for(float v:heard) assert(v==sample);
+    };
+    expect(0);
+    mhMonitorGain(q,0.25f);
+    for(int i=0;i<100;++i) mhPush(q,sent.data(),480,48000);
+    expect(0.125f);
+    assert(mhDropped(q)>0);
+    for(float v:sent) assert(v==0.5f);
+    mhMonitorFlush(q);
+    expect(0);
+    for(int i=0;i<6;++i) mhPush(q,sent.data(),480,48000);
+    mhMonitorGain(q,1);
+    expect(0.5f);
+    mhMonitorStop(q);
+    assert(mhMonitorStopped(q));
+    mhPush(q,sent.data(),480,48000);
+    expect(0);
+    mhDestroy(q);
+}
 int main() {
+    preview(44100,441);
+    preview(48000,480);
+    preview(96000,960);
     run(16000,512);
     run(44100,256);
     run(44100,4096);

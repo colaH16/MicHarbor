@@ -17,7 +17,7 @@ struct MicHarbor {
 }
 
 @MainActor
-final class StatusController: NSObject, NSApplicationDelegate {
+final class StatusController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let model = Model()
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private var window: NSWindow?
@@ -68,17 +68,21 @@ final class StatusController: NSObject, NSApplicationDelegate {
         return true
     }
 
+    func windowWillClose(_ notification: Notification) { model.hide() }
+
     @objc private func show() {
         if window == nil {
             let panel = NSWindow(contentViewController: NSHostingController(rootView: Dashboard(model: model)))
+            panel.delegate = self
             panel.title = "MicHarbor"
             panel.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             panel.titlebarAppearsTransparent = true
             panel.isReleasedWhenClosed = false
-            panel.setContentSize(NSSize(width: 720, height: 540))
+            panel.setContentSize(NSSize(width: 740, height: 600))
             panel.center()
             window = panel
         }
+        model.watchOutputs()
         model.refreshLogin()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -101,7 +105,7 @@ struct Level: View {
             }.frame(height: 6)
             Text(db <= -80 ? "— dB" : String(format: "%.0f dB", db))
                 .font(.caption.monospacedDigit()).frame(width: 48, alignment: .trailing)
-        }
+        }.help("피크 레벨 · 0 dBFS는 최대치예요. 소리가 작을수록 더 큰 음수로 표시돼요.")
     }
 }
 
@@ -137,8 +141,10 @@ struct Dashboard: View {
                 Level(label: "처리 후", peak: model.meter.after)
             }.padding(.horizontal, 22).padding(.bottom, 15)
             Divider()
+            previewBar
+            Divider()
             HStack(spacing: 0) {
-                inputs.frame(width: 244)
+                inputs.frame(width: 244).disabled(disabled)
                 Divider()
                 if let mic = model.current {
                     effects(mic).id(mic.id)
@@ -147,7 +153,7 @@ struct Dashboard: View {
                         description: Text("왼쪽에서 입력을 추가하고 Discord나 OBS에서\n입력 장치로 MicHarbor를 선택하세요."))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }.disabled(disabled)
+            }
             Divider()
             HStack {
                 Toggle("로그인 시 실행", isOn: Binding(get: { model.login == .enabled }, set: { _ in model.toggleLogin() }))
@@ -156,18 +162,18 @@ struct Dashboard: View {
                     Button("시스템 설정에서 승인") { SMAppService.openSystemSettingsLoginItems() }
                 }
                 Spacer()
-                Text("0.1.0 (3)").foregroundStyle(.secondary)
+                Text("0.1.0 (4)").foregroundStyle(.secondary)
                 Button("종료") { model.quit() }
             }.controlSize(.small).padding(14)
         }
-        .frame(minWidth: 670, minHeight: 460)
+        .frame(minWidth: 700, minHeight: 510)
         .alert("MicHarbor", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {
             Button("확인") { model.problem = nil }
         } message: { Text(model.problem ?? "") }
         .alert("새 프리셋", isPresented: $saving) {
             TextField("이름", text: $presetName)
             Button("취소", role: .cancel) {}
-            Button("저장") { model.change { $0.saveAs(presetName) } }
+            Button("저장") { model.savePreset(as: presetName) }
                 .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .alert("등록을 해제할까요?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { mic in
@@ -197,7 +203,7 @@ struct Dashboard: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(mic.name).lineLimit(2)
                             let live = model.meter.active == mic.id
-                            Text(live ? "● 송출 중" : model.available.contains(where: { $0.id == mic.id }) ? "연결됨" : "연결 안 됨")
+                            Text(live ? (model.meter.sending ? "● 송출 중" : "● 미리듣기 중") : model.available.contains(where: { $0.id == mic.id }) ? "연결됨" : "연결 안 됨")
                                 .foregroundStyle(live ? Color.teal : Color.secondary).font(.caption)
                         }
                         Spacer()
@@ -221,6 +227,29 @@ struct Dashboard: View {
         }.padding(16).background(.quaternary.opacity(0.45))
     }
 
+    private var previewBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                if model.listening { model.stopListening() } else { model.startListening() }
+            } label: {
+                Label(model.listening ? "듣기 중단" : "미리듣기",
+                      systemImage: model.listening ? "stop.fill" : "headphones")
+            }
+            .buttonStyle(.borderedProminent).tint(model.listening ? .orange : .teal)
+            .disabled(!model.listening && !model.canListen)
+            Picker("미리듣기 출력", selection: $model.outputID) {
+                Text("출력 장치 선택").tag("")
+                ForEach(model.outputs) { Text($0.name).tag($0.id) }
+            }.labelsHidden().disabled(model.listening)
+            Image(systemName: "speaker.wave.2").foregroundStyle(.secondary)
+            Slider(value: $model.volume, in: 0...1).frame(width: 100)
+                .accessibilityLabel("미리듣기 음량").help("송출 음량은 바뀌지 않아요.")
+            Text(model.volume, format: .percent.precision(.fractionLength(0)))
+                .font(.caption.monospacedDigit()).frame(width: 36)
+            Text("헤드폰 사용 권장").font(.caption).foregroundStyle(.secondary)
+        }.padding(.horizontal, 20).padding(.vertical, 10)
+    }
+
     private func effects(_ mic: Microphone) -> some View {
         VStack(alignment: .leading, spacing: 13) {
             Text(mic.name).font(.headline).lineLimit(1)
@@ -242,19 +271,17 @@ struct Dashboard: View {
                     }
                     Divider()
                     Button("선택한 프리셋 삭제…") { deletePreset = true }.disabled(mic.current == nil)
-                } label: { Text((mic.current?.name ?? "현재 구성") + (mic.dirty ? " •" : "")) }
-                Button("새로 저장…") { presetName = ""; saving = true }
-                if mic.dirty {
-                    Button("덮어쓰기") { model.change { m in
-                        if let i = m.presets.firstIndex(where: { $0.id == m.selected }) { m.presets[i].effects = m.effects }
-                    } }
-                }
+                } label: { Text((mic.current?.name ?? "현재 구성") + (model.dirty(mic) ? " •" : "")) }
+                    .disabled(disabled)
+                Button("새로 저장…") { presetName = ""; saving = true }.disabled(model.busy)
+                Button("덮어쓰기") { model.savePreset() }
+                    .disabled(model.busy || !model.dirty(mic))
             }
             Divider()
             ScrollView {
                 VStack(spacing: 7) {
                     ForEach(Array(mic.effects.enumerated()), id: \.element.id) { index, effect in
-                        row(effect, index, mic)
+                        row(effect, index, mic).disabled(disabled)
                     }
                 }
             }
@@ -262,7 +289,7 @@ struct Dashboard: View {
                 HStack {
                     Text("큰 소리가 걱정되면 리미터를 사용하세요.").font(.caption)
                     Spacer()
-                    Button("끝에 추가") { model.change { $0.effects.append(Effect.defaults[2]) } }
+                    Button("끝에 추가") { model.change { $0.effects.append(Effect.defaults[2]) } }.disabled(disabled)
                 }
             }
             Menu("효과 추가") {
@@ -275,7 +302,7 @@ struct Dashboard: View {
                         }
                     }
                 }
-            }.fixedSize()
+            }.fixedSize().disabled(disabled)
             Text("Apple 내장 AU를 공식 지원합니다. 외부 AU는 마이크 소리를 처리할 수 있어요. 신뢰하는 효과만 선택하세요.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(18).frame(maxWidth: .infinity, maxHeight: .infinity)

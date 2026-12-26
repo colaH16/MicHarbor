@@ -3,6 +3,8 @@
 #include <mach/mach_time.h>
 struct CaptureQueue {
     SampleQueue audio;
+    std::atomic<float> gain{0};
+    std::atomic<bool> stopped{false};
     std::atomic<double> rate{48000.0};
     std::atomic<unsigned> quantum{0};
     std::atomic<unsigned> revision{0};
@@ -38,3 +40,25 @@ double mhAge(CaptureQueue *q) {
     return (mach_continuous_time()-t)*1e-9*q->timebase.numer/q->timebase.denom;
 }
 uint64_t mhDropped(CaptureQueue *q) { return q->audio.dropped(); }
+
+// Separate SPSC instance. Only the engine writes or flushes. HAL only reads.
+void mhMonitorGain(CaptureQueue *q, float gain) {
+    q->gain.store(std::isfinite(gain) ? std::clamp(gain,0.f,1.f) : 0.f);
+}
+void mhMonitorStop(CaptureQueue *q) { q->stopped.store(true); }
+bool mhMonitorStopped(CaptureQueue *q) { return q->stopped.load(); }
+void mhMonitorFlush(CaptureQueue *q) { q->audio.flush(); }
+void mhMonitorRead(CaptureQueue *q, float *out, int n, double rate) {
+    if (n<=0) return;
+    const auto ttl=uint64_t(90000000.0*q->timebase.denom/q->timebase.numer);
+    if (rate>=8000 && rate<=384000 && !mhMonitorStopped(q) &&
+        q->audio.pull(out,n,48000.0/rate,480,mach_continuous_time(),ttl)) {
+        const auto gain=q->gain.load();
+        for(int i=0; i<n; ++i) {
+            const float v=out[i]*gain;
+            out[i]=std::isfinite(v) ? std::clamp(v,-1.f,1.f) : 0.f;
+        }
+        if(!mhMonitorStopped(q)) return;
+    }
+    std::fill_n(out,n,0.f);
+}

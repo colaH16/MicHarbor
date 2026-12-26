@@ -59,20 +59,7 @@ struct InputDevice: Identifiable, Equatable {
     let objectID: AudioDeviceID
 
     static func available() throws -> [InputDevice] {
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        var property = address(kAudioHardwarePropertyDevices)
-        var size: UInt32 = 0
-        try check(AudioObjectGetPropertyDataSize(system, &property, 0, nil, &size),
-                  "Unable to list audio devices")
-        guard size > 0 else { return [] }
-
-        let stride = MemoryLayout<AudioDeviceID>.stride
-        var ids = [AudioDeviceID](repeating: kAudioObjectUnknown, count: Int(size) / stride)
-        try check(AudioObjectGetPropertyData(system, &property, 0, nil, &size, &ids),
-                  "Unable to list audio devices")
-
-        // A device may vanish during enumeration, so individual failures are skipped.
-        return ids.prefix(Int(size) / stride).compactMap { objectID in
+        try audioDeviceIDs().compactMap { objectID in
             guard isLiveInput(objectID),
                   let uid = try? readString(objectID, kAudioDevicePropertyDeviceUID, "Unable to read device UID"),
                   uid != excludedUID
@@ -322,5 +309,253 @@ final class InputTap {
         try set(kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 0, callback,
                 "Unable to install input callback")
         return newState
+    }
+}
+
+private func audioDeviceIDs() throws -> [AudioDeviceID] {
+    let system = AudioObjectID(kAudioObjectSystemObject)
+    var property = address(kAudioHardwarePropertyDevices)
+    var size: UInt32 = 0
+    try check(AudioObjectGetPropertyDataSize(system, &property, 0, nil, &size),
+              "Unable to list audio devices")
+    guard size > 0 else { return [] }
+
+    let stride = MemoryLayout<AudioDeviceID>.stride
+    var ids = [AudioDeviceID](repeating: kAudioObjectUnknown, count: Int(size) / stride)
+    try check(AudioObjectGetPropertyData(system, &property, 0, nil, &size, &ids),
+              "Unable to list audio devices")
+    return Array(ids.prefix(Int(size) / stride))
+}
+
+struct PreviewDevice: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let objectID: AudioDeviceID
+    let rate: Double
+    /// Active output data source (e.g. speakers or headphones), if the device has one.
+    let source: UInt32?
+
+    static func available() throws -> [PreviewDevice] {
+        try audioDeviceIDs().compactMap { try? read($0) }
+    }
+
+    /// Reads the current state of a device, throwing unless it is a live physical output.
+    private static func read(_ objectID: AudioDeviceID) throws -> PreviewDevice {
+        let unavailable = "Output device is unavailable"
+        let alive = try readValue(objectID, address(kAudioDevicePropertyDeviceIsAlive), UInt32(0), unavailable)
+        let transport = try readValue(objectID, address(kAudioDevicePropertyTransportType), UInt32(0), unavailable)
+        let excluded: [UInt32] = [
+            kAudioDeviceTransportTypeUnknown,
+            kAudioDeviceTransportTypeAggregate,
+            kAudioDeviceTransportTypeAutoAggregate,
+            kAudioDeviceTransportTypeVirtual
+        ]
+        var streams = address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput)
+        var size: UInt32 = 0
+        try check(AudioObjectGetPropertyDataSize(objectID, &streams, 0, nil, &size), unavailable)
+        let uid = try readString(objectID, kAudioDevicePropertyDeviceUID, unavailable)
+        let rate = try readValue(objectID, address(kAudioDevicePropertyNominalSampleRate), Float64(0), unavailable)
+        guard alive != 0, !excluded.contains(transport), size > 0, (8000...384000).contains(rate),
+              uid != InputDevice.excludedUID
+        else { throw InputDeviceError(message: unavailable) }
+
+        var sourceProperty = address(kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput)
+        var source: UInt32?
+        if AudioObjectHasProperty(objectID, &sourceProperty) {
+            source = try readValue(objectID, sourceProperty, UInt32(0), "Unable to read output data source")
+        }
+        let name = (try? readString(objectID, kAudioObjectPropertyName, "Unable to read device name")) ?? uid
+        return PreviewDevice(id: uid, name: name, objectID: objectID, rate: rate, source: source)
+    }
+
+    /// Confirms the device, its sample rate, and its data source are all unchanged.
+    fileprivate func validate() throws {
+        let current = try Self.read(objectID)
+        guard current.id == id, current.rate == rate, current.source == source else {
+            throw InputDeviceError(message: "Output route has changed")
+        }
+    }
+}
+
+/// The realtime callback reads only the immutable fields; `closed` belongs to the control queue.
+private final class PreviewState {
+    let unit: AudioUnit
+    let feed: PreviewFeed
+    let rate: Double
+    var closed = false
+
+    init(unit: AudioUnit, feed: PreviewFeed, rate: Double) {
+        self.unit = unit
+        self.feed = feed
+        self.rate = rate
+    }
+}
+
+private let previewCallback: AURenderCallback = { context, flags, _, _, frames, data in
+    guard let data else { return noErr }
+    let state = Unmanaged<PreviewState>.fromOpaque(context).takeUnretainedValue()
+    let buffers = UnsafeMutableAudioBufferListPointer(data)
+    let bytes = Int(frames) * MemoryLayout<Float>.size
+
+    guard frames > 0, buffers.count > 0, let mono = buffers[0].mData,
+          Int(buffers[0].mDataByteSize) >= bytes
+    else {
+        for buffer in buffers {
+            if let samples = buffer.mData { memset(samples, 0, Int(buffer.mDataByteSize)) }
+        }
+        flags.pointee.insert(.unitRenderAction_OutputIsSilence)
+        return noErr
+    }
+
+    mhMonitorRead(state.feed.queue, mono.assumingMemoryBound(to: Float.self), Int32(frames), state.rate)
+    for index in 1..<buffers.count {
+        if let copy = buffers[index].mData {
+            memcpy(copy, mono, min(bytes, Int(buffers[index].mDataByteSize)))
+        }
+    }
+    return noErr
+}
+
+/// Plays the monitor queue on one pinned output device. If the route changes, playback stops
+/// permanently and a new player must be created.
+final class PreviewPlayer {
+    private let device: PreviewDevice
+    private let state: PreviewState
+    private let control = DispatchQueue(label: "PreviewPlayer.control")
+    private let listener: AudioObjectPropertyListenerBlock
+    private var observed: [AudioObjectPropertyAddress] = []
+
+    init(device: PreviewDevice, feed: PreviewFeed) throws {
+        try device.validate()
+
+        var description = AudioComponentDescription(
+            componentType: kAudioUnitType_Output,
+            componentSubType: kAudioUnitSubType_HALOutput,
+            componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0,
+            componentFlagsMask: 0)
+        guard let component = AudioComponentFindNext(nil, &description) else {
+            throw InputDeviceError(message: "Audio output unit not found")
+        }
+        var instance: AudioUnit?
+        try check(AudioComponentInstanceNew(component, &instance), "Unable to create audio output unit")
+        guard let unit = instance else {
+            throw InputDeviceError(message: "Unable to create audio output unit")
+        }
+
+        let state = PreviewState(unit: unit, feed: feed, rate: device.rate)
+        self.device = device
+        self.state = state
+        listener = { [weak state] _, _ in
+            guard let state, !state.closed else { return }
+            // Do not wait for a fresh device query: a quick replug may already
+            // have restored the previous values by the time the query completes.
+            state.feed.stop()
+            state.closed = true
+            AudioOutputUnitStop(state.unit)
+        }
+
+        // All stored properties are set, so deinit cleans up if anything below throws.
+        try configure()
+        try check(AudioUnitInitialize(unit), "Unable to initialize audio output")
+        try observeRoute()
+        try control.sync {
+            // Listeners are active, so a change after this check will stop the unit.
+            try device.validate()
+            guard !state.closed, feed.active else {
+                throw InputDeviceError(message: "Output route has changed")
+            }
+            try check(AudioOutputUnitStart(unit), "Unable to start audio output")
+        }
+    }
+
+    deinit {
+        for var property in observed {
+            AudioObjectRemovePropertyListenerBlock(device.objectID, &property, control, listener)
+        }
+        // The listener never retains the player, so deinit cannot run on `control`.
+        control.sync {
+            state.closed = true
+            AudioOutputUnitStop(state.unit)
+            AudioUnitUninitialize(state.unit)
+            AudioComponentInstanceDispose(state.unit)
+        }
+    }
+
+    private func observeRoute() throws {
+        var properties = [
+            address(kAudioDevicePropertyDeviceIsAlive),
+            address(kAudioDevicePropertyNominalSampleRate),
+            address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput)
+        ]
+        if device.source != nil {
+            properties.append(address(kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput))
+        }
+        for var property in properties {
+            try check(AudioObjectAddPropertyListenerBlock(device.objectID, &property, control, listener),
+                      "Unable to observe output route")
+            observed.append(property)
+        }
+    }
+
+    private func set<T>(_ property: AudioUnitPropertyID, _ scope: AudioUnitScope, _ bus: AudioUnitElement,
+                        _ value: T, _ message: String) throws {
+        var value = value
+        let status = withUnsafePointer(to: &value) {
+            AudioUnitSetProperty(state.unit, property, scope, bus, $0, UInt32(MemoryLayout<T>.size))
+        }
+        try check(status, message)
+    }
+
+    private func configure() throws {
+        let unit = state.unit
+        try set(kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, UInt32(1),
+                "Unable to enable audio output")
+        try set(kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, UInt32(0),
+                "Unable to disable audio input")
+        try set(kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, device.objectID,
+                "Unable to select output device")
+
+        var selected = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        try check(AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                       &selected, &size), "Unable to confirm output device")
+        guard selected == device.objectID else {
+            throw InputDeviceError(message: "Unexpected output device selected")
+        }
+
+        var hardware = AudioStreamBasicDescription()
+        size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        try check(AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0,
+                                       &hardware, &size), "Unable to read output format")
+        guard hardware.mSampleRate == device.rate, hardware.mChannelsPerFrame > 0 else {
+            throw InputDeviceError(message: "Output device has no usable format")
+        }
+
+        let bytes = UInt32(MemoryLayout<Float>.size)
+        let client = AudioStreamBasicDescription(
+            mSampleRate: device.rate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagsNativeFloatPacked | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: bytes,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: bytes,
+            mChannelsPerFrame: min(hardware.mChannelsPerFrame, 2),
+            mBitsPerChannel: bytes * 8,
+            mReserved: 0)
+        try set(kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, client,
+                "Unable to set playback format")
+
+        let range = try? readValue(device.objectID, address(kAudioDevicePropertyBufferFrameSizeRange),
+                                   AudioValueRange(), "Unable to read buffer size range")
+        let maxFrames = UInt32(min(max(range?.mMaximum ?? 0, 4096), 65536))
+        try set(kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, maxFrames,
+                "Unable to set maximum buffer size")
+
+        let callback = AURenderCallbackStruct(
+            inputProc: previewCallback,
+            inputProcRefCon: Unmanaged.passUnretained(state).toOpaque())
+        try set(kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, callback,
+                "Unable to install output callback")
     }
 }

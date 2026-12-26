@@ -16,6 +16,11 @@ struct Microphone: Identifiable, Codable, Equatable {
     var current: Preset? { presets.first { $0.id == selected } }
     var dirty: Bool { current.map { $0.effects != effects } ?? false }
 
+    mutating func overwrite() {
+        guard dirty, let i = presets.firstIndex(where: { $0.id == selected }) else { return }
+        presets[i].effects = effects
+    }
+
     mutating func load(_ preset: Preset) {
         selected = preset.id
         effects = preset.effects
@@ -103,6 +108,10 @@ struct Selection {
 }
 
 struct SessionGate {
+    func demand(external: Bool, preview: Bool, muted: Bool) -> Bool {
+        permitsCapture && !muted && (external || preview)
+    }
+
     var foreground = false
     var awake = true
     var permitsCapture: Bool { foreground && awake }
