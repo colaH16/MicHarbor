@@ -2,7 +2,7 @@
 
 MicHarbor is a macOS menu bar app and an input-only Core Audio HAL plug-in. It routes one registered physical input through Audio Unit effects to a stable virtual microphone. No separate virtual cable is required.
 
-**Development release 0.1.0 (1)** for Apple silicon on macOS 14 or newer. Live routing and long-running sessions with conferencing and recording clients still need testing.
+**Development release 0.1.0 (2)** for Apple silicon on macOS 14 or newer. Build 2 fixes driver identification and works with the build 1 driver. Live routing and long-running sessions with conferencing and recording clients still need testing.
 
 ## Installation
 
@@ -32,6 +32,8 @@ MH_LONG=1 ./Tools/test.sh
 The build verifies a fresh extraction and prints the path to its ZIP under `dist`. The driver is staged inside the app's Resources directory. Local ad hoc signatures are suitable for inspecting the bundle, testing the editor and running synthetic tests. The script never installs a plug-in, changes the default audio device, or restarts Core Audio. A distribution candidate requires a signing identity provided via `MH_IDENTITY` and matching `MH_TEAM`. Do not put credentials in the repository.
 
 The first test command exercises the in-process driver interface, bounded queue and library without a live device. The second adds offline Apple AU rendering and state restoration. Long mode simulates clock skew over eight hours of samples in each of three runs. It measures queue behavior only. No private documents, recordings or user profiles are required to build or test.
+
+With a signed release and its HAL driver already installed, run `./Tools/test-installed-link.sh /path/to/MicHarbor.app` to check device discovery and rejection of unrelated device IDs. It does not start audio I/O.
 
 ## Using the app
 

@@ -38,11 +38,11 @@ for bundle in "$driver" "$app"; do
     fi
 done
 mkdir -p dist
-out="dist/MicHarbor-build1-$(basename "$scratch" | cut -d. -f2)"
+out="dist/MicHarbor-build2-$(basename "$scratch" | cut -d. -f2)"
 mkdir "$out"
 # File providers can attach FinderInfo to a bare bundle after it is signed.
 # Ship the archive from the private build directory and check a fresh extraction.
-archive="$out/MicHarbor-0.1.0-1.zip"
+archive="$out/MicHarbor-0.1.0-2.zip"
 ditto -c -k --norsrc --noextattr --keepParent "$app" "$archive"
 ditto -x -k "$archive" "$scratch/verify"
 checked="$scratch/verify/MicHarbor.app"

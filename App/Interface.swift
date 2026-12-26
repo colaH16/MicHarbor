@@ -128,7 +128,7 @@ struct Dashboard: View {
                     Button("시스템 설정에서 승인") { SMAppService.openSystemSettingsLoginItems() }
                 }
                 Spacer()
-                Text("0.1.0 (1)").foregroundStyle(.secondary)
+                Text("0.1.0 (2)").foregroundStyle(.secondary)
                 Button("종료") { model.quit() }
             }.controlSize(.small).padding(14)
         }

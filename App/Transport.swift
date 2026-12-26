@@ -41,18 +41,41 @@ struct Link: Equatable {
 
     func verify() throws {
         let path = "/Library/Audio/Plug-Ins/HAL/MicHarbor.driver"
-        var owner = AudioObjectID(0)
-        var property = Self.address(kAudioObjectPropertyOwner)
+        var plugIn = AudioObjectID(0)
+        var expected = "app.cola16.MicHarbor.driver" as CFString
+        var property = Self.address(kAudioHardwarePropertyTranslateBundleIDToPlugIn)
         var size: UInt32 = 4
-        guard AudioObjectGetPropertyData(device, &property, 0, nil, &size, &owner) == 0 else {
+        let status = withUnsafePointer(to: &expected) {
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &property,
+                UInt32(MemoryLayout<CFString>.size), $0, &size, &plugIn)
+        }
+        guard status == 0, size == 4, plugIn != 0,
+              plugIn != AudioObjectID(kAudioObjectSystemObject) else {
+            throw LinkError("드라이버 소유자 확인 실패")
+        }
+        property = Self.address(kAudioObjectPropertyClass)
+        var kind = AudioClassID(0)
+        size = 4
+        guard AudioObjectGetPropertyData(plugIn, &property, 0, nil, &size, &kind) == 0,
+              size == 4, kind == kAudioPlugInClassID else {
             throw LinkError("드라이버 소유자 확인 실패")
         }
         property = Self.address(kAudioPlugInPropertyBundleID)
         var bundle: Unmanaged<CFString>?
         size = UInt32(MemoryLayout.size(ofValue: bundle))
-        guard AudioObjectGetPropertyData(owner, &property, 0, nil, &size, &bundle) == 0,
+        guard AudioObjectGetPropertyData(plugIn, &property, 0, nil, &size, &bundle) == 0,
               let actual = bundle?.takeRetainedValue(),
               actual as String == "app.cola16.MicHarbor.driver" else {
+            throw LinkError("가상 장치 식별 실패")
+        }
+        property = Self.address(kAudioPlugInPropertyDeviceList)
+        size = 0
+        guard AudioObjectGetPropertyDataSize(plugIn, &property, 0, nil, &size) == 0, size == 4 else {
+            throw LinkError("가상 장치 식별 실패")
+        }
+        var listed = AudioDeviceID(0)
+        guard AudioObjectGetPropertyData(plugIn, &property, 0, nil, &size, &listed) == 0,
+              size == 4, listed == device else {
             throw LinkError("가상 장치 식별 실패")
         }
         var code: SecStaticCode?
