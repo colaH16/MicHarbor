@@ -4,6 +4,8 @@
 
 **Discord와 OBS에서 마이크를 한 번만 선택하세요.** MicHarbor는 여러 마이크 중 연결된 장치 하나를 골라 Apple Audio Unit(AU) 효과를 적용하고, 그 소리를 하나의 가상 마이크로 보냅니다. 별도의 가상 케이블이나 AU 호스트가 필요 없습니다.
 
+[MicHarbor 소개 · Project overview · cola16](https://dev.cola16.app/#micharbor)
+
 ## 음악은 계속 나오는데 왜 마이크 목록은 멈출까?
 
 Discord를 켰는데 음악은 계속 들리고, 정작 음성 설정에서는 마이크 목록이 한참 동안 뜨지 않았습니다. 처음엔 Discord와 OBS를 함께 켰을 때만 생기는 문제인 줄 알았습니다. 그런데 OBS를 켜 둔 채 macOS 마이크 모드를 **표준에서 음성 분리로** 바꾸는 것만으로도 같은 증상이 나타났습니다.
